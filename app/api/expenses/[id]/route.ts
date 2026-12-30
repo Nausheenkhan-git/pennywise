@@ -1,110 +1,41 @@
-import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
+import { ApiError, json, readJson, route } from '@/app/lib/api';
+import { requireUser } from '@/app/lib/auth';
+import { toDbDate } from '@/app/lib/dates';
+import { prisma } from '@/app/lib/prisma';
+import { serializeExpense } from '@/app/lib/serialize';
+import { assertCategory } from '@/app/lib/user-categories';
+import { expenseInput } from '@/app/lib/validation';
 
-const prisma = new PrismaClient();
+type Ctx = { params: Promise<{ id: string }> };
 
-export async function GET(
-  request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await context.params;
+export const GET = route<Ctx>(async (_req, { params }) => {
+  const user = await requireUser();
+  const { id } = await params;
+  const expense = await prisma.expense.findFirst({ where: { id, userId: user.id } });
+  if (!expense) throw new ApiError(404, 'Expense not found');
+  return json({ expense: serializeExpense(expense) });
+});
 
-    if (!id) {
-      return NextResponse.json(
-        { error: 'Expense ID is required' },
-        { status: 400 }
-      );
-    }
+export const PUT = route<Ctx>(async (req, { params }) => {
+  const user = await requireUser();
+  const { id } = await params;
+  const input = await readJson(req, expenseInput);
+  await assertCategory(user.id, input.category);
 
-    const expense = await prisma.expense.findUnique({
-      where: { id },
-    });
+  const { count } = await prisma.expense.updateMany({
+    where: { id, userId: user.id },
+    data: { ...input, date: toDbDate(input.date) },
+  });
+  if (count === 0) throw new ApiError(404, 'Expense not found');
 
-    if (!expense) {
-      return NextResponse.json(
-        { error: 'Expense not found' },
-        { status: 404 }
-      );
-    }
+  const expense = await prisma.expense.findFirstOrThrow({ where: { id, userId: user.id } });
+  return json({ expense: serializeExpense(expense) });
+});
 
-    return NextResponse.json(expense);
-  } catch (error) {
-    console.error('❌ Error fetching expense:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch expense' },
-      { status: 500 }
-    );
-  }
-}
-
-export async function DELETE(
-  request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await context.params;
-
-    if (!id) {
-      return NextResponse.json(
-        { error: 'Expense ID is required' },
-        { status: 400 }
-      );
-    }
-
-    await prisma.expense.delete({
-      where: { id },
-    });
-
-    return NextResponse.json({ success: true });
-  } catch (error) {
-    console.error('❌ Error deleting expense:', error);
-    return NextResponse.json(
-      { error: 'Failed to delete expense' },
-      { status: 500 }
-    );
-  }
-}
-
-export async function PUT(
-  request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await context.params;
-    const body = await request.json();
-    const { description, amount, category, date } = body;
-
-    if (!id) {
-      return NextResponse.json(
-        { error: 'Expense ID is required' },
-        { status: 400 }
-      );
-    }
-
-    if (!description || !amount || !category) {
-      return NextResponse.json(
-        { error: 'All fields are required' },
-        { status: 400 }
-      );
-    }
-
-    const expense = await prisma.expense.update({
-      where: { id },
-      data: {
-        description,
-        amount: parseFloat(amount),
-        category,
-        date: date ? new Date(date) : undefined,
-      },
-    });
-
-    return NextResponse.json(expense);
-  } catch (error) {
-    console.error('❌ Error updating expense:', error);
-    return NextResponse.json(
-      { error: 'Failed to update expense' },
-      { status: 500 }
-    );
-  }
-}
+export const DELETE = route<Ctx>(async (_req, { params }) => {
+  const user = await requireUser();
+  const { id } = await params;
+  const { count } = await prisma.expense.deleteMany({ where: { id, userId: user.id } });
+  if (count === 0) throw new ApiError(404, 'Expense not found');
+  return json({ ok: true });
+});

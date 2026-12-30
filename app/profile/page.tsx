@@ -1,393 +1,277 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
-import { Calendar, Award, Settings as SettingsIcon } from 'lucide-react';
-import { currencies, formatAmount, savePreferredCurrency } from '../lib/currency';
+import { useState } from 'react';
+import DashboardLayout, { useUser } from '../components/DashboardLayout';
+import { SelectField, TextField } from '../components/fields';
+import { useToast } from '../components/Toast';
+import { useCategories } from '../components/useCategories';
 import { useTheme } from '../context/ThemeContext';
-import DashboardLayout from '../components/DashboardLayout';
+import { apiSend, ClientApiError, errorMessage, useApi } from '../lib/client';
+import { currencies, formatMoney } from '../lib/currency';
+import { formatDisplayDate, monthOf, toLocalISODate } from '../lib/dates';
+import type { StatsDTO } from '../lib/types';
 
-interface UserData {
-  id: string;
-  email: string;
-  monthlyIncome: number;
-  savingsGoal: number;
-  createdAt: string;
-  currency: string;
+export default function ProfilePage() {
+  return (
+    <DashboardLayout>
+      <Profile />
+    </DashboardLayout>
+  );
 }
 
-interface Achievement {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
-  earnedAt: string;
-  month: string;
+function Profile() {
+  return (
+    <div className="space-y-14">
+      <header>
+        <p className="eyebrow">Profile</p>
+        <h1 className="page-title mt-2">Your account</h1>
+      </header>
+      <NumbersSection />
+      <AppearanceSection />
+      <CategoriesSection />
+      <DataSection />
+      <PasswordSection />
+      <DeleteSection />
+    </div>
+  );
 }
 
-interface MonthlyStats {
-  month: string;
-  spent: number;
-  saved: number;
-  goalReached: boolean;
+function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <section className="grid gap-6 border-t border-rule pt-8 lg:grid-cols-3">
+      <div>
+        <h2 className="section-title">{title}</h2>
+        {description && <p className="mt-1 text-sm text-muted">{description}</p>}
+      </div>
+      <div className="lg:col-span-2">{children}</div>
+    </section>
+  );
 }
 
-export default function Profile() {
-  const router = useRouter();
-  // Safe theme usage
-  let theme = 'light';
-  let toggleTheme = () => {};
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-    toggleTheme = themeContext.toggleTheme;
-  } catch (error) {
-    console.warn('Theme context not available, using defaults');
-  }
+function NumbersSection() {
+  const { user, reloadUser } = useUser();
+  const toast = useToast();
+  const [today] = useState(() => toLocalISODate());
+  const stats = useApi<StatsDTO>(`/api/stats?month=${monthOf(today)}&today=${today}`);
+  const [form, setForm] = useState({ monthlyIncome: String(user.monthlyIncome), savingsGoal: String(user.savingsGoal), currency: user.currency });
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  const [userData, setUserData] = useState<UserData | null>(null);
-  const [achievements, setAchievements] = useState<Achievement[]>([]);
-  const [monthlyStats, setMonthlyStats] = useState<MonthlyStats[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedCurrency, setSelectedCurrency] = useState('QAR');
-  const [currencyUpdating, setCurrencyUpdating] = useState(false);
-  const [currencyMessage, setCurrencyMessage] = useState('');
-
-  useEffect(() => {
-    const userId = localStorage.getItem('userId');
-    if (!userId) {
-      router.push('/onboarding');
-      return;
-    }
-    fetchProfileData(userId);
-  }, [router]);
-
-  const fetchProfileData = async (userId: string) => {
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setFields({});
+    const income = Number(form.monthlyIncome);
+    const goal = Number(form.savingsGoal || 0);
+    if (!form.monthlyIncome.trim() || !Number.isFinite(income)) return setFields({ monthlyIncome: 'Enter your monthly income' });
+    if (!Number.isFinite(goal)) return setFields({ savingsGoal: 'Enter a number' });
+    setBusy(true);
     try {
-      const userRes = await fetch(`/api/user?id=${userId}`);
-      if (!userRes.ok) throw new Error('Failed to fetch user');
-      const user = await userRes.json();
-      setUserData(user);
-      setSelectedCurrency(user.currency || 'QAR');
-
-      const achRes = await fetch(`/api/achievements?userId=${userId}`);
-      if (achRes.ok) {
-        const achData = await achRes.json();
-        setAchievements(achData);
-      }
-
-      const statsRes = await fetch(`/api/stats?userId=${userId}`);
-      if (statsRes.ok) {
-        const statsData = await statsRes.json();
-        setMonthlyStats(statsData);
-      }
-    } catch (error) {
-      console.error('Error fetching profile data:', error);
-      alert('Failed to load profile data. Please try again.');
+      await apiSend('/api/me', 'PATCH', { monthlyIncome: income, savingsGoal: goal, currency: form.currency });
+      toast.success('Saved');
+      reloadUser();
+    } catch (err) {
+      if (err instanceof ClientApiError && err.fields) setFields(err.fields);
+      else toast.error(errorMessage(err));
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
-  };
+  }
 
-  const handleCurrencyChange = async (currencyCode: string) => {
-    setCurrencyUpdating(true);
-    setCurrencyMessage('');
+  const months = stats.data?.months ?? [];
+  return (
+    <Section title="Income and goal" description={`Signed in as ${user.email}. Member since ${formatDisplayDate(user.createdAt.slice(0, 10))}.`}>
+      <form onSubmit={save} noValidate className="grid gap-4 sm:grid-cols-2">
+        <TextField label={`Monthly income (${form.currency})`} inputMode="decimal" value={form.monthlyIncome} onChange={set('monthlyIncome')} error={fields.monthlyIncome} />
+        <TextField label={`Monthly savings goal (${form.currency})`} inputMode="decimal" value={form.savingsGoal} onChange={set('savingsGoal')} error={fields.savingsGoal} />
+        <SelectField
+          className="sm:col-span-2"
+          label="Currency"
+          value={form.currency}
+          onChange={set('currency')}
+          error={fields.currency}
+          hint="Changes the label on every amount. Existing amounts are not converted, so only change it if they were entered in the new currency."
+        >
+          {currencies.map((c) => (
+            <option key={c.code} value={c.code}>{c.code} · {c.name}</option>
+          ))}
+        </SelectField>
+        <div className="sm:col-span-2">
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+        </div>
+      </form>
+      {user.savingsGoal > 0 && months.length > 0 && (
+        <p className="mt-6 text-sm text-muted">
+          You met your goal of {formatMoney(user.savingsGoal, user.currency)} in{' '}
+          <span className="font-medium text-ink">{stats.data?.monthsGoalMet}</span> of {months.length} month{months.length === 1 ? '' : 's'} tracked.
+        </p>
+      )}
+    </Section>
+  );
+}
 
+function AppearanceSection() {
+  const { theme, setTheme } = useTheme();
+  return (
+    <Section title="Appearance" description="Applies on this device.">
+      <div className="inline-flex rounded-control border border-rule p-1" role="group" aria-label="Theme">
+        {(['light', 'dark'] as const).map((t) => (
+          <button
+            key={t}
+            aria-pressed={theme === t}
+            onClick={() => setTheme(t)}
+            className={`rounded-[4px] px-4 py-1.5 text-sm capitalize ${theme === t ? 'bg-ink text-paper' : 'text-muted hover:text-ink'}`}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+function CategoriesSection() {
+  const toast = useToast();
+  const cats = useCategories();
+  const [name, setName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
     try {
-      const userId = localStorage.getItem('userId');
-      const response = await fetch('/api/user/currency', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId,
-          currency: currencyCode,
-        }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setSelectedCurrency(data.currency);
-        savePreferredCurrency(data.currency);
-        setCurrencyMessage(`✅ Currency updated to ${currencyCode}`);
-        setTimeout(() => setCurrencyMessage(''), 3000);
-      } else {
-        const error = await response.json();
-        alert(error.error || 'Failed to update currency');
-      }
-    } catch (error) {
-      console.error('Error updating currency:', error);
-      alert('Network error. Please try again.');
+      await apiSend('/api/categories', 'POST', { name });
+      setName('');
+      cats.reload();
+    } catch (err) {
+      setError(err instanceof ClientApiError && err.fields?.name ? err.fields.name : errorMessage(err));
     } finally {
-      setCurrencyUpdating(false);
+      setBusy(false);
     }
-  };
-
-  const totalSaved = monthlyStats.reduce((sum, stat) => sum + (stat.saved > 0 ? stat.saved : 0), 0);
-  const totalSpent = monthlyStats.reduce((sum, stat) => sum + stat.spent, 0);
-  const monthsWithGoal = monthlyStats.filter(s => s.goalReached).length;
-
-  if (loading) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-gray-500 dark:text-gray-400">Loading profile...</div>
-        </div>
-      </DashboardLayout>
-    );
   }
 
-  if (!userData) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-gray-500 dark:text-gray-400">User not found. Please sign up again.</div>
-        </div>
-      </DashboardLayout>
-    );
+  async function remove(id: string) {
+    try {
+      await apiSend(`/api/categories/${id}`, 'DELETE');
+      toast.success('Category removed. Its expenses moved to Other.');
+      setConfirm(null);
+      cats.reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
   }
-
-  const formatCurrency = (amount: number) => {
-    return formatAmount(amount, selectedCurrency);
-  };
 
   return (
-    <DashboardLayout achievementsCount={achievements.length}>
-      {/* Page Header */}
-      <div className="mb-8">
-        <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Profile</h1>
-        <p className="text-gray-500 dark:text-gray-400 mt-1">Manage your account and preferences</p>
-      </div>
-
-      {/* Profile Card */}
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-6 mb-8">
-        <div className="flex items-start gap-6">
-          <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-2xl flex items-center justify-center text-white text-3xl font-bold">
-            {userData.email.charAt(0).toUpperCase()}
-          </div>
-          <div className="flex-1">
-            <h2 className="text-2xl font-bold text-gray-900 dark:text-white">{userData.email}</h2>
-            <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 mt-1">
-              <Calendar size={16} />
-              <span className="text-sm">Member since {new Date(userData.createdAt).toLocaleDateString()}</span>
-            </div>
-            <div className="flex flex-wrap gap-4 mt-4">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-blue-50 dark:bg-blue-900/30 rounded-xl">
-                  <span className="text-blue-600 dark:text-blue-400">💰</span>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Income</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">
-                    {formatCurrency(userData.monthlyIncome)}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-green-50 dark:bg-green-900/30 rounded-xl">
-                  <span className="text-green-600 dark:text-green-400">🎯</span>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Goal</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">
-                    {formatCurrency(userData.savingsGoal)}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-purple-50 dark:bg-purple-900/30 rounded-xl">
-                  <Award className="text-purple-600 dark:text-purple-400" size={16} />
-                </div>
-                <div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Badges</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">{achievements.length}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Months Tracked</p>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">{monthlyStats.length}</p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Goals Reached</p>
-          <p className="text-2xl font-bold text-green-600 dark:text-green-400">{monthsWithGoal}</p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Total Saved</p>
-          <p className="text-2xl font-bold text-purple-600 dark:text-purple-400">{formatCurrency(totalSaved)}</p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Total Spent</p>
-          <p className="text-2xl font-bold text-red-600 dark:text-red-400">{formatCurrency(totalSpent)}</p>
-        </div>
-      </div>
-
-      {/* Settings Sections */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Theme Section */}
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-6">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Appearance</h3>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-gray-900 dark:text-white font-medium">Dark Mode</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Switch between light and dark themes</p>
-            </div>
-            <button
-              onClick={toggleTheme}
-              className="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500"
-              style={{
-                backgroundColor: theme === 'dark' ? '#3b82f6' : '#9ca3af'
-              }}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  theme === 'dark' ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
-        </div>
-
-        {/* Currency Section */}
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-6">
-          <h3 className="font-semibold text-gray-900 dark:text-white mb-4">Currency</h3>
-          {currencyMessage && (
-            <div className="mb-4 p-2 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300 rounded-lg text-sm">
-              {currencyMessage}
-            </div>
-          )}
-          <div className="grid grid-cols-4 gap-2">
-            {currencies.slice(0, 8).map((currency) => (
-              <button
-                key={currency.code}
-                onClick={() => handleCurrencyChange(currency.code)}
-                disabled={currencyUpdating}
-                className={`p-3 rounded-xl border-2 transition-all ${
-                  selectedCurrency === currency.code
-                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/30'
-                    : 'border-gray-200 dark:border-gray-600 hover:border-gray-300 dark:hover:border-gray-500'
-                }`}
-              >
-                <div className="text-center">
-                  <div className="text-xl font-bold text-gray-900 dark:text-white">{currency.symbol}</div>
-                  <div className="text-xs text-gray-500 dark:text-gray-400">{currency.code}</div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Budget Alert Settings */}
-      <div className="mt-6">
-        <Link
-          href="/settings/alerts"
-          className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl hover:shadow-lg hover:shadow-blue-500/25 transition-all duration-200 font-medium"
-        >
-          <SettingsIcon size={20} />
-          Configure Budget Alerts
-        </Link>
-      </div>
-
-      {/* Achievements Section */}
-      <div className="mt-8 bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-6">
-        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">🏅 Achievements</h3>
-        {achievements.length === 0 ? (
-          <p className="text-gray-500 dark:text-gray-400 text-center py-4">
-            No achievements yet. Start saving to earn badges!
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {achievements.map((ach) => (
-              <div key={ach.id} className="bg-gradient-to-br from-yellow-50 to-amber-50 dark:from-yellow-900/20 dark:to-amber-900/20 rounded-xl p-4 border border-amber-200 dark:border-amber-800">
-                <div className="flex items-start gap-3">
-                  <span className="text-3xl">{ach.icon}</span>
-                  <div>
-                    <h4 className="font-semibold text-gray-900 dark:text-white">{ach.name}</h4>
-                    <p className="text-sm text-gray-600 dark:text-gray-400">{ach.description}</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                      🗓️ {new Date(ach.earnedAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Monthly Stats Table */}
-      <div className="mt-8 bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700">
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Monthly Performance</h3>
-        </div>
-        <div className="overflow-x-auto p-6">
-          <table className="w-full">
-            <thead>
-              <tr className="text-left text-sm text-gray-500 dark:text-gray-400">
-                <th className="pb-3 font-medium">Month</th>
-                <th className="pb-3 font-medium">Spent</th>
-                <th className="pb-3 font-medium">Saved</th>
-                <th className="pb-3 font-medium">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-              {monthlyStats.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="py-4 text-center text-gray-500 dark:text-gray-400">
-                    No data yet. Start adding expenses!
-                  </td>
-                </tr>
+    <Section title="Categories" description="Add your own on top of the built-in ones. Removing one moves its expenses to Other.">
+      {cats.custom.length > 0 && (
+        <ul className="mb-5">
+          {cats.custom.map((c) => (
+            <li key={c.id} className="row-rule flex items-center justify-between py-2.5 text-sm">
+              <span>{c.name}</span>
+              {confirm === c.id ? (
+                <span className="inline-flex gap-2">
+                  <button className="btn btn-danger btn-sm" onClick={() => remove(c.id)}>Remove</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(null)}>Keep</button>
+                </span>
               ) : (
-                monthlyStats.map((stat) => (
-                  <tr key={stat.month} className="text-gray-900 dark:text-white">
-                    <td className="py-3">
-                      {new Date(stat.month + '-01').toLocaleString('default', { month: 'short', year: 'numeric' })}
-                    </td>
-                    <td className="py-3">{formatCurrency(stat.spent)}</td>
-                    <td className={`py-3 font-semibold ${stat.saved >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                      {stat.saved >= 0 ? '' : '-'}{formatCurrency(Math.abs(stat.saved))}
-                    </td>
-                    <td className="py-3">
-                      {stat.goalReached ? (
-                        <span className="px-3 py-1 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300 rounded-full text-xs font-medium">
-                          🎯 Goal Reached!
-                        </span>
-                      ) : stat.saved >= 0 ? (
-                        <span className="px-3 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-full text-xs font-medium">
-                          💪 On Track
-                        </span>
-                      ) : (
-                        <span className="px-3 py-1 bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 rounded-full text-xs font-medium">
-                          ⚠️ Over Budget
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                <button className="link text-spend" onClick={() => setConfirm(c.id)} aria-label={`Remove ${c.name}`}>Remove</button>
               )}
-            </tbody>
-            {monthlyStats.length > 0 && (
-              <tfoot className="border-t border-gray-200 dark:border-gray-700">
-                <tr className="font-semibold text-gray-900 dark:text-white">
-                  <td className="py-3">Total</td>
-                  <td className="py-3 text-red-600 dark:text-red-400">{formatCurrency(totalSpent)}</td>
-                  <td className={`py-3 ${totalSaved >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                    {totalSaved >= 0 ? '' : '-'}{formatCurrency(Math.abs(totalSaved))}
-                  </td>
-                  <td className="py-3 text-gray-500 dark:text-gray-400">{monthlyStats.length} months</td>
-                </tr>
-              </tfoot>
-            )}
-          </table>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={add} noValidate className="flex items-start gap-3">
+        <TextField className="flex-1" label="New category" value={name} onChange={(e) => setName(e.target.value)} error={error} maxLength={30} placeholder="Family support" />
+        <button type="submit" className="btn btn-primary mt-[26px]" disabled={busy || !name.trim()}>Add</button>
+      </form>
+    </Section>
+  );
+}
+
+function DataSection() {
+  return (
+    <Section title="Your data" description="Everything you have entered belongs to you.">
+      <a className="btn btn-ghost" href="/api/expenses/export" download>
+        Export all expenses (CSV)
+      </a>
+    </Section>
+  );
+}
+
+function PasswordSection() {
+  const toast = useToast();
+  const [form, setForm] = useState({ currentPassword: '', newPassword: '' });
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setFields({});
+    setBusy(true);
+    try {
+      await apiSend('/api/me/password', 'PATCH', form);
+      toast.success('Password changed. Other devices have been signed out.');
+      setForm({ currentPassword: '', newPassword: '' });
+    } catch (err) {
+      if (err instanceof ClientApiError && err.fields) setFields(err.fields);
+      else toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Password">
+      <form onSubmit={save} noValidate className="grid gap-4 sm:grid-cols-2">
+        <TextField label="Current password" type="password" autoComplete="current-password" value={form.currentPassword} onChange={(e) => setForm((f) => ({ ...f, currentPassword: e.target.value }))} error={fields.currentPassword} />
+        <TextField label="New password" type="password" autoComplete="new-password" value={form.newPassword} onChange={(e) => setForm((f) => ({ ...f, newPassword: e.target.value }))} error={fields.newPassword} hint="At least 10 characters." />
+        <div className="sm:col-span-2">
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Changing…' : 'Change password'}</button>
         </div>
-      </div>
-    </DashboardLayout>
+      </form>
+    </Section>
+  );
+}
+
+function DeleteSection() {
+  const router = useRouter();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function remove(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      await apiSend('/api/me', 'DELETE', { password });
+      router.push('/');
+    } catch (err) {
+      setError(err instanceof ClientApiError && err.fields?.password ? err.fields.password : errorMessage(err));
+      toast.error('Account not deleted');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section title="Delete account" description="Permanently removes your account and every expense, budget and recurring rule. This cannot be undone.">
+      {open ? (
+        <form onSubmit={remove} noValidate className="max-w-sm space-y-3">
+          <TextField label="Confirm with your password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} />
+          <div className="flex gap-2">
+            <button type="submit" className="btn btn-danger" disabled={busy || !password}>{busy ? 'Deleting…' : 'Delete everything'}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <button className="btn btn-danger" onClick={() => setOpen(true)}>Delete my account</button>
+      )}
+    </Section>
   );
 }

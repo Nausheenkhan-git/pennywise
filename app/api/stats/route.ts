@@ -1,79 +1,64 @@
-import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
+import { json, parseQuery, route } from '@/app/lib/api';
+import { requireUser } from '@/app/lib/auth';
+import { addDays, addMonths, fromDbDate, monthOf, monthRange, toDbDate } from '@/app/lib/dates';
+import { prisma } from '@/app/lib/prisma';
+import { statsQuery } from '@/app/lib/validation';
+import type { StatsDTO } from '@/app/lib/types';
 
-const prisma = new PrismaClient();
+const MAX_MONTHS = 60;
 
-export async function GET(request: Request) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const userId = searchParams.get('userId');
+export const GET = route(async (req) => {
+  const user = await requireUser();
+  const { month, today } = parseQuery(req.url, statsQuery);
+  const income = Number(user.monthlyIncome);
+  const goal = Number(user.savingsGoal);
 
-    if (!userId) {
-      return NextResponse.json(
-        { error: 'User ID is required' },
-        { status: 400 }
-      );
-    }
+  const { start, end } = monthRange(month);
+  const weekStart = addDays(today, -6);
 
-    // Get user for monthly income
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
+  const [monthly, byCategory, byDay] = await Promise.all([
+    prisma.$queryRaw<{ month: string; spent: number }[]>`
+      SELECT to_char("date", 'YYYY-MM') AS month, SUM("amount")::float8 AS spent
+      FROM "Expense" WHERE "userId" = ${user.id}
+      GROUP BY 1 ORDER BY 1`,
+    prisma.expense.groupBy({
+      by: ['category'],
+      where: { userId: user.id, date: { gte: toDbDate(start), lt: toDbDate(end) } },
+      _sum: { amount: true },
+    }),
+    prisma.expense.groupBy({
+      by: ['date'],
+      where: { userId: user.id, date: { gte: toDbDate(weekStart), lte: toDbDate(today) } },
+      _sum: { amount: true },
+    }),
+  ]);
 
-    if (!user) {
-      return NextResponse.json(
-        { error: 'User not found' },
-        { status: 404 }
-      );
-    }
-
-    // Get all expenses
-    const expenses = await prisma.expense.findMany({
-      where: { userId },
-      orderBy: { date: 'asc' },
-    });
-
-    // Calculate monthly stats
-    const monthlyMap = new Map();
-    
-    expenses.forEach(exp => {
-      const date = new Date(exp.date);
-      const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-      
-      if (!monthlyMap.has(monthKey)) {
-        monthlyMap.set(monthKey, { spent: 0, month: monthKey });
-      }
-      monthlyMap.get(monthKey).spent += exp.amount;
-    });
-
-    // Get achievements to check which months had goals reached
-    const achievements = await prisma.achievement.findMany({
-      where: {
-        userId,
-        type: 'goal_reached',
-      },
-    });
-
-    const goalMonths = new Set(achievements.map(a => a.month));
-
-    const monthlyStats = Array.from(monthlyMap.values())
-      .map(({ month, spent }) => {
-        const saved = user.monthlyIncome - spent;
-        return {
-          month,
-          spent,
-          saved,
-          goalReached: goalMonths.has(month),
-        };
-      })
-      .sort((a, b) => a.month.localeCompare(b.month));
-
-    return NextResponse.json(monthlyStats);
-  } catch (error) {
-    console.error('Error fetching stats:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch stats' },
-      { status: 500 }
-    );
+  // One row per month from the first expense to now, including months with no spending.
+  const spentByMonth = new Map(monthly.map((m) => [m.month, m.spent]));
+  const thisMonth = monthOf(today);
+  let cursor = monthly[0]?.month ?? thisMonth;
+  if (cursor < addMonths(thisMonth, -(MAX_MONTHS - 1))) cursor = addMonths(thisMonth, -(MAX_MONTHS - 1));
+  const months: StatsDTO['months'] = [];
+  while (cursor <= thisMonth) {
+    const spent = Math.round((spentByMonth.get(cursor) ?? 0) * 100) / 100;
+    const saved = Math.round((income - spent) * 100) / 100;
+    months.push({ month: cursor, spent, saved, goalMet: goal > 0 && saved >= goal });
+    cursor = addMonths(cursor, 1);
   }
-}
+
+  const dayTotals = new Map(byDay.map((d) => [fromDbDate(d.date), Number(d._sum.amount ?? 0)]));
+  const daily = Array.from({ length: 7 }, (_, i) => {
+    const date = addDays(weekStart, i);
+    return { date, total: dayTotals.get(date) ?? 0 };
+  });
+
+  const body: StatsDTO = {
+    months,
+    categories: byCategory
+      .map((c) => ({ category: c.category, total: Number(c._sum.amount ?? 0) }))
+      .sort((a, b) => b.total - a.total),
+    daily,
+    monthsGoalMet: months.filter((m) => m.goalMet).length,
+  };
+  return json(body);
+});

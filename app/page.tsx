@@ -1,67 +1,101 @@
 import Link from 'next/link';
-import { Wallet, PiggyBank, TrendingUp } from 'lucide-react';
+
+const SAMPLE = [
+  { name: 'Rent', spent: 1800, budget: 1800 },
+  { name: 'Food', spent: 640, budget: 800 },
+  { name: 'Transport', spent: 210, budget: 300 },
+  { name: 'Subscriptions', spent: 95, budget: 120 },
+];
+
+const money = (n: number) => new Intl.NumberFormat('en', { style: 'currency', currency: 'QAR', currencyDisplay: 'code', maximumFractionDigits: 0 }).format(n).replace(/\u00a0/g, ' ');
 
 export default function Home() {
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 flex items-center justify-center p-4">
-      <div className="max-w-4xl w-full text-center">
-        <div className="mb-8">
-          <div className="inline-flex items-center gap-3 bg-white dark:bg-gray-800 px-6 py-3 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700">
-            <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-purple-600 rounded-xl flex items-center justify-center text-white font-bold text-xl">
-              PW
-            </div>
-            <span className="text-xl font-bold text-gray-900 dark:text-white">PenneyWise</span>
-          </div>
-        </div>
-
-        <h1 className="text-4xl md:text-6xl font-bold text-gray-900 dark:text-white mb-6">
-          Smart Budgeting for
-          <span className="bg-gradient-to-r from-blue-500 to-purple-600 bg-clip-text text-transparent"> Students</span>
-        </h1>
-
-        <p className="text-lg md:text-xl text-gray-600 dark:text-gray-300 mb-8 max-w-2xl mx-auto">
-          Track expenses, set savings goals, and visualize your spending habits with ease.
-        </p>
-
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-          <Link
-            href="/onboarding"
-            className="px-8 py-4 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl hover:shadow-lg hover:shadow-blue-500/25 transition-all duration-200 font-medium text-lg"
-          >
-            Get Started
+    <div className="mx-auto max-w-5xl px-6">
+      <header className="flex items-center justify-between py-6">
+        <span className="font-display text-2xl font-semibold tracking-tight">PennyWise</span>
+        <nav className="flex items-center gap-5 text-sm">
+          <Link href="/login" className="link">
+            Sign in
           </Link>
-          <Link
-            href="/dashboard"
-            className="px-8 py-4 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded-xl border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 font-medium text-lg"
-          >
-            View Demo
+          <Link href="/onboarding" className="btn btn-primary btn-sm">
+            Create an account
           </Link>
+        </nav>
+      </header>
+
+      <section className="grid gap-12 py-16 lg:grid-cols-2 lg:items-center lg:py-24">
+        <div>
+          <h1 className="page-title text-balance !text-4xl sm:!text-5xl">Know what&apos;s left before the month runs out.</h1>
+          <p className="mt-6 max-w-md text-lg text-muted">
+            Log what you spend, set a budget for the month, and see where the money went while there is still time to change it.
+          </p>
+          <div className="mt-8 flex flex-wrap gap-3">
+            <Link href="/onboarding" className="btn btn-primary">
+              Start tracking
+            </Link>
+            <Link href="/login" className="btn btn-ghost">
+              Sign in
+            </Link>
+          </div>
         </div>
 
-        <div className="mt-12 grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-            <div className="w-12 h-12 bg-blue-50 dark:bg-blue-900/30 rounded-xl flex items-center justify-center mx-auto mb-4">
-              <Wallet className="text-blue-600 dark:text-blue-400" size={24} />
-            </div>
-            <h3 className="font-semibold text-gray-900 dark:text-white">Track Spending</h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Log expenses and categorize them easily</p>
-          </div>
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-            <div className="w-12 h-12 bg-green-50 dark:bg-green-900/30 rounded-xl flex items-center justify-center mx-auto mb-4">
-              <PiggyBank className="text-green-600 dark:text-green-400" size={24} />
-            </div>
-            <h3 className="font-semibold text-gray-900 dark:text-white">Save Smarter</h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Set goals and track your savings progress</p>
-          </div>
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700">
-            <div className="w-12 h-12 bg-purple-50 dark:bg-purple-900/30 rounded-xl flex items-center justify-center mx-auto mb-4">
-              <TrendingUp className="text-purple-600 dark:text-purple-400" size={24} />
-            </div>
-            <h3 className="font-semibold text-gray-900 dark:text-white">Visualize Data</h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">See your spending patterns with beautiful charts</p>
-          </div>
+        <figure className="panel p-6">
+          <figcaption className="eyebrow">Sample month, not real data</figcaption>
+          <p className="mt-3 font-display text-xl">
+            You&apos;ve spent <span className="num">{money(2745)}</span> of <span className="num">{money(3500)}</span>. 12 days left.
+          </p>
+          <ul className="mt-5">
+            {SAMPLE.map((row) => (
+              <li key={row.name} className="row-rule py-3">
+                <div className="flex justify-between text-sm">
+                  <span>{row.name}</span>
+                  <span className="num text-muted">
+                    {money(row.spent)} / {money(row.budget)}
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 rounded-full bg-rule" aria-hidden="true">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${Math.min(100, (row.spent / row.budget) * 100)}%`, background: row.spent >= row.budget ? 'var(--spend)' : 'var(--gain)' }}
+                  />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </figure>
+      </section>
+
+      <section className="grid gap-10 border-t border-rule py-14 sm:grid-cols-2">
+        <div>
+          <h2 className="section-title">Budgets that carry over</h2>
+          <p className="mt-2 text-muted">Set a monthly limit overall or per category. You get a warning at the percentage you choose, and the budget is still there next month.</p>
         </div>
-      </div>
+        <div>
+          <h2 className="section-title">Rent and subscriptions on their own</h2>
+          <p className="mt-2 text-muted">Add a recurring expense once and it appears in your list on the day it is due.</p>
+        </div>
+        <div>
+          <h2 className="section-title">Bring your records with you</h2>
+          <p className="mt-2 text-muted">Import a CSV from your bank or a spreadsheet, and export everything whenever you like.</p>
+        </div>
+        <div>
+          <h2 className="section-title">Yours to delete</h2>
+          <p className="mt-2 text-muted">No ads, no analytics trackers. Delete your account and every record goes with it.</p>
+        </div>
+      </section>
+
+      <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-rule py-8 text-sm text-muted">
+        <span>PennyWise</span>
+        <nav className="flex gap-5">
+          <Link href="/privacy" className="link">
+            Privacy
+          </Link>
+          <Link href="/terms" className="link">
+            Terms
+          </Link>
+        </nav>
+      </footer>
     </div>
   );
 }

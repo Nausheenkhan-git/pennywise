@@ -1,82 +1,69 @@
-import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
+import { json, parseQuery, readJson, route } from '@/app/lib/api';
+import { requireUser } from '@/app/lib/auth';
+import { monthRange, toDbDate } from '@/app/lib/dates';
+import { prisma } from '@/app/lib/prisma';
+import { serializeExpense } from '@/app/lib/serialize';
+import { assertCategory } from '@/app/lib/user-categories';
+import { expenseInput, expenseQuery } from '@/app/lib/validation';
+import type { ExpensePage } from '@/app/lib/types';
 
-const prisma = new PrismaClient();
+const ORDER: Record<string, Prisma.ExpenseOrderByWithRelationInput[]> = {
+  date_desc: [{ date: 'desc' }, { id: 'desc' }],
+  date_asc: [{ date: 'asc' }, { id: 'asc' }],
+  amount_desc: [{ amount: 'desc' }, { id: 'desc' }],
+  amount_asc: [{ amount: 'asc' }, { id: 'asc' }],
+};
 
-export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-    console.log('📝 Creating expense with:', body);
-    
-    const { description, amount, category, userId, date } = body;
+export const GET = route(async (req) => {
+  const user = await requireUser();
+  const q = parseQuery(req.url, expenseQuery);
 
-    if (!description || !amount || !category || !userId) {
-      console.log('❌ Missing fields:', { description, amount, category, userId });
-      return NextResponse.json(
-        { error: 'All fields are required' },
-        { status: 400 }
-      );
-    }
-
-    const expense = await prisma.expense.create({
-      data: {
-        description,
-        amount: parseFloat(amount),
-        category,
-        userId,
-        date: date ? new Date(date) : new Date(),
-      },
-    });
-
-    console.log('✅ Expense created:', expense.id);
-    return NextResponse.json(expense, { status: 201 });
-  } catch (error) {
-    console.error('❌ Error creating expense:', error);
-    return NextResponse.json(
-      { error: 'Failed to create expense' },
-      { status: 500 }
-    );
+  const date: Prisma.DateTimeFilter = {};
+  if (q.month) {
+    const { start, end } = monthRange(q.month);
+    date.gte = toDbDate(start);
+    date.lt = toDbDate(end);
   }
-}
+  if (q.from && (!date.gte || toDbDate(q.from) > (date.gte as Date))) date.gte = toDbDate(q.from);
+  if (q.to) date.lte = toDbDate(q.to);
 
-export async function GET(request: Request) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const userId = searchParams.get('userId');
-    const month = searchParams.get('month');
-
-    if (!userId) {
-      return NextResponse.json(
-        { error: 'User ID is required' },
-        { status: 400 }
-      );
-    }
-
-    let whereClause: any = { userId };
-    
-    // Add month filter if provided
-    if (month) {
-      const [year, monthNum] = month.split('-').map(Number);
-      const startDate = new Date(year, monthNum - 1, 1);
-      const endDate = new Date(year, monthNum, 0, 23, 59, 59);
-      
-      whereClause.date = {
-        gte: startDate,
-        lte: endDate,
-      };
-    }
-
-    const expenses = await prisma.expense.findMany({
-      where: whereClause,
-      orderBy: { date: 'desc' },
-    });
-
-    return NextResponse.json(expenses);
-  } catch (error) {
-    console.error('❌ Error fetching expenses:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch expenses' },
-      { status: 500 }
-    );
+  const where: Prisma.ExpenseWhereInput = { userId: user.id };
+  if (Object.keys(date).length) where.date = date;
+  if (q.category) where.category = q.category;
+  if (q.q) where.description = { contains: q.q, mode: 'insensitive' };
+  if (q.min !== undefined || q.max !== undefined) {
+    where.amount = { ...(q.min !== undefined && { gte: q.min }), ...(q.max !== undefined && { lte: q.max }) };
   }
-}
+
+  const [items, total, agg] = await Promise.all([
+    prisma.expense.findMany({
+      where,
+      orderBy: ORDER[q.sort],
+      skip: (q.page - 1) * q.pageSize,
+      take: q.pageSize,
+    }),
+    prisma.expense.count({ where }),
+    prisma.expense.aggregate({ where, _sum: { amount: true } }),
+  ]);
+
+  const body: ExpensePage = {
+    items: items.map(serializeExpense),
+    total,
+    page: q.page,
+    pageSize: q.pageSize,
+    sum: Number(agg._sum.amount ?? 0),
+  };
+  return json(body);
+});
+
+export const POST = route(async (req) => {
+  const user = await requireUser();
+  const input = await readJson(req, expenseInput);
+  await assertCategory(user.id, input.category);
+
+  const expense = await prisma.expense.create({
+    data: { ...input, date: toDbDate(input.date), userId: user.id },
+  });
+  return json({ expense: serializeExpense(expense) }, 201);
+});

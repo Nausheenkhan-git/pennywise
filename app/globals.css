@@ -1,73 +1,154 @@
 @import "tailwindcss";
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
 
+/* The theme is controlled by a .dark class on <html> (see layout.tsx and ThemeContext). */
+@custom-variant dark (&:where(.dark, .dark *));
 
+/* Raw values. Everything else reads these, so switching the class re-themes the whole app. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --paper: #f6f1e7;
+  --surface: #fbf8f2;
+  --ink: #1f2421;
+  --muted: #5f635c;
+  --rule: #ddd5c4;
+  --gain: #1f5c4d;
+  --spend: #b0432e;
+
+  --cat-1: #1f5c4d;
+  --cat-2: #b0432e;
+  --cat-3: #a87818;
+  --cat-4: #3b5b7a;
+  --cat-5: #627029;
+  --cat-6: #8a5a44;
+  --cat-7: #2f7f86;
+  --cat-8: #7a6f5d;
+}
+
+.dark {
+  --paper: #14171a;
+  --surface: #1b1f22;
+  --ink: #e8e4da;
+  --muted: #9aa097;
+  --rule: #2c3236;
+  --gain: #5fb59b;
+  --spend: #e07a63;
+
+  --cat-1: #5fb59b;
+  --cat-2: #e07a63;
+  --cat-3: #e0b252;
+  --cat-4: #7ea2c4;
+  --cat-5: #a3b35a;
+  --cat-6: #c4937a;
+  --cat-7: #68b7bd;
+  --cat-8: #a89f8c;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-gain: var(--gain);
+  --color-spend: var(--spend);
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+
+  --font-sans: var(--font-plex), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-newsreader), Georgia, "Times New Roman", serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--rule);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@layer components {
+  .page-title {
+    @apply font-display text-3xl font-semibold tracking-tight sm:text-4xl;
+  }
+  .section-title {
+    @apply font-display text-xl font-semibold tracking-tight;
+  }
+  .eyebrow {
+    @apply text-xs font-medium uppercase tracking-wider text-muted;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .figure {
+    @apply font-display text-3xl font-semibold tracking-tight;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .panel {
+    @apply rounded-panel border border-rule bg-surface;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-control border px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply border-ink bg-ink text-paper hover:opacity-85;
+  }
+  .btn-ghost {
+    @apply border-rule bg-transparent text-ink hover:bg-surface;
+  }
+  .btn-danger {
+    @apply border-spend bg-transparent text-spend hover:bg-spend hover:text-paper;
+  }
+  .btn-sm {
+    @apply px-3 py-1.5 text-[13px];
+  }
+  .link {
+    @apply underline decoration-rule underline-offset-4 hover:decoration-ink;
+  }
+
+  .input {
+    @apply w-full rounded-control border border-rule bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted;
+  }
+  .input[aria-invalid="true"] {
+    border-color: var(--spend);
+  }
+  .label {
+    @apply mb-1 block text-sm font-medium;
+  }
+  .hint {
+    @apply mt-1 text-xs text-muted;
+  }
+  .field-error {
+    @apply mt-1 text-sm text-spend;
+  }
+
+  .table-head {
+    @apply border-b border-rule text-left text-xs font-medium uppercase tracking-wider text-muted;
+  }
+  .row-rule {
+    @apply border-b border-rule last:border-b-0;
+  }
 }
 
-/* Smooth transitions for dark mode */
-* {
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, fill 0.2s ease;
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
-/* Dark mode scrollbar */
-.dark ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-.dark ::-webkit-scrollbar-track {
-  background: #1f2937;
-}
-
-.dark ::-webkit-scrollbar-thumb {
-  background: #4b5563;
-  border-radius: 5px;
-}
-
-.dark ::-webkit-scrollbar-thumb:hover {
-  background: #6b7280;
-}
-
-/* Light mode scrollbar */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-::-webkit-scrollbar-track {
-  background: #f3f4f6;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #d1d5db;
-  border-radius: 5px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+@media print {
+  body { background: #fff; color: #000; }
 }
