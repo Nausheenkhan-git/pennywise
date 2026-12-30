@@ -1,275 +1,289 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Plus, Search, Filter, ArrowUpRight, ArrowDownRight, Edit, Trash2 } from 'lucide-react';
-import DashboardLayout from '../components/DashboardLayout';
-import { formatAmount, getDefaultCurrency } from '../lib/currency';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import DashboardLayout, { useUser } from '../components/DashboardLayout';
+import { SelectField, TextField } from '../components/fields';
+import { useToast } from '../components/Toast';
+import { useCategories } from '../components/useCategories';
+import { categoryColor } from '../lib/categories';
+import { apiSend, errorMessage, useApi } from '../lib/client';
+import { parseExpenseCsv, type ImportRow } from '../lib/csv';
+import { formatMoney, formatNumber } from '../lib/currency';
+import { formatDisplayDate } from '../lib/dates';
+import type { ExpensePage } from '../lib/types';
 
-interface Expense {
-  id: string;
-  description: string;
-  amount: number;
-  category: string;
-  date: string;
-}
-
-interface UserData {
-  id: string;
-  email: string;
-  monthlyIncome: number;
-  savingsGoal: number;
-  currency: string;
-}
+const PAGE_SIZE = 25;
+const EMPTY = { category: '', from: '', to: '', min: '', max: '', sort: 'date_desc' };
 
 export default function ExpensesPage() {
-  const router = useRouter();
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [filteredExpenses, setFilteredExpenses] = useState<Expense[]>([]);
-  const [userData, setUserData] = useState<UserData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [deleting, setDeleting] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('All');
-  const [displayCurrency, setDisplayCurrency] = useState('QAR');
-
-  const categories = ['All', 'Food', 'Transport', 'Entertainment', 'Shopping', 'Education', 'Bills', 'Other'];
-
-  useEffect(() => {
-    const userId = localStorage.getItem('userId');
-    if (!userId) {
-      router.push('/onboarding');
-      return;
-    }
-    fetchData(userId);
-  }, [router]);
-
-  const fetchData = async (userId: string) => {
-    try {
-      const userRes = await fetch(`/api/user?id=${userId}`);
-      if (!userRes.ok) throw new Error('Failed to fetch user');
-      const user = await userRes.json();
-      setUserData(user);
-      setDisplayCurrency(user.currency || 'QAR');
-
-      const expenseRes = await fetch(`/api/expenses?userId=${userId}`);
-      if (expenseRes.ok) {
-        const data = await expenseRes.json();
-        setExpenses(data);
-        setFilteredExpenses(data);
-      }
-    } catch (error) {
-      console.error('Error fetching data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDelete = async (expenseId: string) => {
-    if (!confirm('Are you sure you want to delete this expense?')) return;
-
-    setDeleting(expenseId);
-    try {
-      const response = await fetch(`/api/expenses/${expenseId}`, {
-        method: 'DELETE',
-      });
-
-      if (response.ok) {
-        const userId = localStorage.getItem('userId');
-        if (userId) {
-          const expenseRes = await fetch(`/api/expenses?userId=${userId}`);
-          if (expenseRes.ok) {
-            const data = await expenseRes.json();
-            setExpenses(data);
-            setFilteredExpenses(data);
-          }
-        }
-      } else {
-        alert('Failed to delete expense');
-      }
-    } catch (error) {
-      console.error('Error deleting expense:', error);
-      alert('Network error. Please try again.');
-    } finally {
-      setDeleting(null);
-    }
-  };
-
-  const handleSearch = (term: string) => {
-    setSearchTerm(term);
-    filterExpenses(term, selectedCategory);
-  };
-
-  const handleCategoryFilter = (category: string) => {
-    setSelectedCategory(category);
-    filterExpenses(searchTerm, category);
-  };
-
-  const filterExpenses = (term: string, category: string) => {
-    let filtered = expenses;
-
-    if (term) {
-      filtered = filtered.filter(e =>
-        e.description.toLowerCase().includes(term.toLowerCase())
-      );
-    }
-
-    if (category !== 'All') {
-      filtered = filtered.filter(e => e.category === category);
-    }
-
-    setFilteredExpenses(filtered);
-  };
-
-  const formatCurrency = (amount: number) => {
-    return formatAmount(amount, displayCurrency);
-  };
-
-  const totalSpent = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
-
-  if (loading) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-gray-500 dark:text-gray-400">Loading expenses...</div>
-        </div>
-      </DashboardLayout>
-    );
-  }
-
   return (
     <DashboardLayout>
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Expenses</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">Manage all your expenses</p>
-        </div>
-        <Link
-          href="/expenses/add"
-          className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl hover:shadow-lg hover:shadow-blue-500/25 transition-all duration-200 font-medium"
-        >
-          <Plus size={20} />
-          Add Expense
-        </Link>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Total Expenses</p>
-          <p className="text-2xl font-bold text-gray-900 dark:text-white">{filteredExpenses.length}</p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Total Spent</p>
-          <p className="text-2xl font-bold text-purple-600 dark:text-purple-400">{formatCurrency(totalSpent)}</p>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-700">
-          <p className="text-sm text-gray-500 dark:text-gray-400">Average per Expense</p>
-          <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-            {formatCurrency(filteredExpenses.length > 0 ? totalSpent / filteredExpenses.length : 0)}
-          </p>
-        </div>
-      </div>
-
-      {/* Search and Filter */}
-      <div className="flex flex-col sm:flex-row gap-4 mb-6">
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={18} />
-          <input
-            type="text"
-            placeholder="Search expenses..."
-            value={searchTerm}
-            onChange={(e) => handleSearch(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition text-gray-900 dark:text-white"
-          />
-        </div>
-        <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0">
-          {categories.map((category) => (
-            <button
-              key={category}
-              onClick={() => handleCategoryFilter(category)}
-              className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition ${
-                selectedCategory === category
-                  ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white'
-                  : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-              }`}
-            >
-              {category}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Expenses List */}
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-        {filteredExpenses.length === 0 ? (
-          <div className="p-8 text-center text-gray-500 dark:text-gray-400">
-            {expenses.length === 0 ? (
-              <>
-                <p className="text-lg mb-2">No expenses yet</p>
-                <Link
-                  href="/expenses/add"
-                  className="text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  Add your first expense
-                </Link>
-              </>
-            ) : (
-              'No expenses match your search'
-            )}
-          </div>
-        ) : (
-          <div className="divide-y divide-gray-100 dark:divide-gray-700">
-            {filteredExpenses.map((expense) => (
-              <div key={expense.id} className="px-6 py-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className={`p-2 rounded-xl flex-shrink-0 ${
-                    expense.amount > 100 ? 'bg-red-50 dark:bg-red-900/30' : 'bg-blue-50 dark:bg-blue-900/30'
-                  }`}>
-                    {expense.amount > 100 ? (
-                      <ArrowDownRight className="text-red-600 dark:text-red-400" size={20} />
-                    ) : (
-                      <ArrowUpRight className="text-blue-600 dark:text-blue-400" size={20} />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-medium text-gray-900 dark:text-white truncate">{expense.description}</p>
-                    <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-                      <span className="px-2 py-0.5 bg-gray-100 dark:bg-gray-700 rounded-full text-xs">
-                        {expense.category}
-                      </span>
-                      <span>•</span>
-                      <span>{new Date(expense.date).toLocaleDateString()}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-4 ml-4 flex-shrink-0">
-                  <span className="font-semibold text-gray-900 dark:text-white">
-                    {formatCurrency(expense.amount)}
-                  </span>
-                  <div className="flex gap-1">
-                    <Link
-                      href={`/expenses/edit/${expense.id}`}
-                      className="p-1.5 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30 transition"
-                    >
-                      <Edit size={16} />
-                    </Link>
-                    <button
-                      onClick={() => handleDelete(expense.id)}
-                      disabled={deleting === expense.id}
-                      className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 transition disabled:opacity-50"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <Expenses />
     </DashboardLayout>
+  );
+}
+
+function Expenses() {
+  const { user } = useUser();
+  const toast = useToast();
+  const cats = useCategories();
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
+  const [filters, setFilters] = useState(EMPTY);
+  const [page, setPage] = useState(1);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [importing, setImporting] = useState<{ rows: ImportRow[]; errors: string[]; name: string } | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+
+  // Wait for a pause in typing before hitting the server.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQ(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const query = useMemo(() => {
+    const p = new URLSearchParams({ sort: filters.sort, page: String(page), pageSize: String(PAGE_SIZE) });
+    if (q) p.set('q', q);
+    for (const key of ['category', 'from', 'to', 'min', 'max'] as const) if (filters[key]) p.set(key, filters[key]);
+    return p.toString();
+  }, [filters, q, page]);
+
+  const list = useApi<ExpensePage>(`/api/expenses?${query}`);
+  const fmt = (n: number) => formatMoney(n, user.currency);
+  const filtered = q !== '' || JSON.stringify({ ...filters, sort: '' }) !== JSON.stringify({ ...EMPTY, sort: '' });
+
+  const update = (key: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    setFilters((f) => ({ ...f, [key]: e.target.value }));
+    setPage(1);
+  };
+
+  function clearFilters() {
+    setSearch('');
+    setQ('');
+    setFilters(EMPTY);
+    setPage(1);
+  }
+
+  async function remove(id: string) {
+    try {
+      await apiSend(`/api/expenses/${id}`, 'DELETE');
+      toast.success('Expense deleted');
+      setConfirmId(null);
+      if (list.data && list.data.items.length === 1 && page > 1) setPage(page - 1);
+      else list.reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 1_000_000) return toast.error('That file is over 1 MB. Split it into smaller files.');
+    const { rows, errors } = parseExpenseCsv(await file.text());
+    if (rows.length > 1000) return toast.error('Import at most 1,000 rows at a time.');
+    setImporting({ rows, errors, name: file.name });
+  }
+
+  async function confirmImport() {
+    if (!importing) return;
+    setImportBusy(true);
+    try {
+      const res = await apiSend<{ imported: number; remapped: number }>('/api/expenses/import', 'POST', { rows: importing.rows });
+      toast.success(
+        `Imported ${res.imported} expense${res.imported === 1 ? '' : 's'}${res.remapped ? `. ${res.remapped} with an unknown category went to Other.` : ''}`,
+      );
+      setImporting(null);
+      list.reload();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  const data = list.data;
+  const lastPage = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+
+  return (
+    <div className="space-y-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="eyebrow">Expenses</p>
+          <h1 className="page-title mt-2">Everything you&apos;ve spent</h1>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/expenses/add" className="btn btn-primary">
+            Add expense
+          </Link>
+          <button className="btn btn-ghost" onClick={() => fileInput.current?.click()}>
+            Import CSV
+          </button>
+          <a className="btn btn-ghost" href="/api/expenses/export" download>
+            Export CSV
+          </a>
+          <input ref={fileInput} type="file" accept=".csv,text/csv" className="sr-only" onChange={onFile} aria-label="Choose a CSV file to import" tabIndex={-1} />
+        </div>
+      </header>
+
+      {importing && (
+        <section className="panel p-5" aria-label="Import preview">
+          <h2 className="section-title">Import {importing.name}</h2>
+          <p className="mt-2 text-sm">
+            {importing.rows.length} valid row{importing.rows.length === 1 ? '' : 's'}
+            {importing.errors.length > 0 && <>, {importing.errors.length} skipped</>}.
+          </p>
+          <p className="hint">Expected columns: date (2026-12-31), description, amount, and optionally category.</p>
+          {importing.errors.length > 0 && (
+            <ul className="mt-3 list-disc pl-5 text-sm text-spend">
+              {importing.errors.slice(0, 5).map((m) => (
+                <li key={m}>{m}</li>
+              ))}
+              {importing.errors.length > 5 && <li>…and {importing.errors.length - 5} more</li>}
+            </ul>
+          )}
+          <div className="mt-4 flex gap-2">
+            <button className="btn btn-primary btn-sm" disabled={importing.rows.length === 0 || importBusy} onClick={confirmImport}>
+              {importBusy ? 'Importing…' : `Import ${importing.rows.length} row${importing.rows.length === 1 ? '' : 's'}`}
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setImporting(null)}>
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section aria-label="Filters" className="grid gap-3 sm:grid-cols-6">
+        <TextField className="sm:col-span-2" label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Description" />
+        <SelectField className="sm:col-span-2" label="Category" value={filters.category} onChange={update('category')}>
+          <option value="">All categories</option>
+          {cats.names.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField className="sm:col-span-2" label="Sort by" value={filters.sort} onChange={update('sort')}>
+          <option value="date_desc">Newest first</option>
+          <option value="date_asc">Oldest first</option>
+          <option value="amount_desc">Largest first</option>
+          <option value="amount_asc">Smallest first</option>
+        </SelectField>
+        <TextField label="From" type="date" value={filters.from} onChange={update('from')} />
+        <TextField label="To" type="date" value={filters.to} onChange={update('to')} />
+        <TextField label="Min amount" inputMode="decimal" value={filters.min} onChange={update('min')} />
+        <TextField label="Max amount" inputMode="decimal" value={filters.max} onChange={update('max')} />
+        <div className="flex items-end sm:col-span-2">
+          <button className="btn btn-ghost w-full" onClick={clearFilters} disabled={!filtered}>
+            Clear
+          </button>
+        </div>
+      </section>
+
+      {list.error && (
+        <div className="panel p-5">
+          <p className="font-medium">Couldn&apos;t load expenses.</p>
+          <p className="mt-1 text-sm text-muted">{list.error}</p>
+          <button className="btn btn-primary btn-sm mt-3" onClick={list.reload}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {data && (
+        <p className="text-sm text-muted" aria-live="polite">
+          {data.total} expense{data.total === 1 ? '' : 's'}
+          {data.total > 0 && <> totalling <span className="num font-medium text-ink">{fmt(data.sum)}</span></>}
+          {filtered && ' matching your filters'}
+        </p>
+      )}
+
+      {data && data.items.length > 0 && (
+        <div className={`overflow-x-auto ${list.loading ? 'opacity-60' : ''}`}>
+          <table className="w-full min-w-[560px] text-sm">
+            <thead>
+              <tr className="table-head">
+                <th scope="col" className="py-2 pr-4 font-medium">Date</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Description</th>
+                <th scope="col" className="py-2 pr-4 font-medium">Category</th>
+                <th scope="col" className="py-2 pr-4 text-right font-medium">{user.currency}</th>
+                <th scope="col" className="py-2 text-right font-medium"><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((e) => (
+                <tr key={e.id} className="row-rule">
+                  <td className="num whitespace-nowrap py-3 pr-4 text-muted">{formatDisplayDate(e.date)}</td>
+                  <td className="max-w-[260px] truncate py-3 pr-4 font-medium">{e.description}</td>
+                  <td className="py-3 pr-4">
+                    <span className="inline-flex items-center gap-2">
+                      <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: categoryColor(e.category) }} />
+                      {e.category}
+                    </span>
+                  </td>
+                  <td className="num py-3 pr-4 text-right">{formatNumber(e.amount)}</td>
+                  <td className="whitespace-nowrap py-3 text-right">
+                    {confirmId === e.id ? (
+                      <span className="inline-flex gap-2">
+                        <button className="btn btn-danger btn-sm" onClick={() => remove(e.id)}>
+                          Delete
+                        </button>
+                        <button className="btn btn-ghost btn-sm" onClick={() => setConfirmId(null)}>
+                          Keep
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="inline-flex gap-3">
+                        <Link href={`/expenses/edit/${e.id}`} className="link" aria-label={`Edit ${e.description}`}>
+                          Edit
+                        </Link>
+                        <button className="link text-spend" onClick={() => setConfirmId(e.id)} aria-label={`Delete ${e.description}`}>
+                          Delete
+                        </button>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {data && data.total === 0 && (
+        <div className="panel p-8 text-center">
+          <p className="font-display text-xl">{filtered ? 'Nothing matches those filters.' : 'No expenses yet.'}</p>
+          <p className="mt-2 text-sm text-muted">{filtered ? 'Loosen a filter, or clear them all.' : 'Log your first one, even a coffee, or import a CSV.'}</p>
+          {!filtered && (
+            <Link href="/expenses/add" className="btn btn-primary mt-5">
+              Add an expense
+            </Link>
+          )}
+        </div>
+      )}
+
+      {data && data.total > data.pageSize && (
+        <nav aria-label="Pagination" className="flex items-center justify-between text-sm">
+          <span className="text-muted">
+            {(page - 1) * data.pageSize + 1}–{Math.min(page * data.pageSize, data.total)} of {data.total}
+          </span>
+          <span className="flex gap-2">
+            <button className="btn btn-ghost btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+              Previous
+            </button>
+            <button className="btn btn-ghost btn-sm" disabled={page >= lastPage} onClick={() => setPage(page + 1)}>
+              Next
+            </button>
+          </span>
+        </nav>
+      )}
+    </div>
   );
 }

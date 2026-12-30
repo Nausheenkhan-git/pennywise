@@ -1,458 +1,304 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import DashboardLayout, { useUser } from '../components/DashboardLayout';
+import ExpenseForm from '../components/ExpenseForm';
+import { useToast } from '../components/Toast';
+import { useCategories } from '../components/useCategories';
+import { categoryColor } from '../lib/categories';
+import { apiSend, useApi } from '../lib/client';
+import { formatMoney } from '../lib/currency';
 import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  PieChart,
-  Pie,
-  Cell,
-  ResponsiveContainer,
-} from 'recharts';
-import {
-  Wallet,
-  TrendingUp,
-  PiggyBank,
-  Calendar,
-  Plus,
-  ArrowUpRight,
-  ArrowDownRight,
-} from 'lucide-react';
-import { formatAmount, getDefaultCurrency } from '../lib/currency';
-import { useTheme } from '../context/ThemeContext';
-import DashboardLayout from '../components/DashboardLayout';
-import BudgetAlert from '../components/BudgetAlert';
+  addMonths, daysInMonth, daysLeftInMonth, formatDisplayDate, formatMonthLabel,
+  formatShortMonth, formatShortWeekday, monthOf, toLocalISODate,
+} from '../lib/dates';
+import type { BudgetDTO, ExpensePage, StatsDTO } from '../lib/types';
 
-interface UserData {
-  id: string;
-  email: string;
-  monthlyIncome: number;
-  savingsGoal: number;
-  currency: string;
+const SpendChart = dynamic(() => import('../components/SpendChart'), {
+  ssr: false,
+  loading: () => <div className="h-56 animate-pulse rounded-panel bg-rule/40" />,
+});
+
+type View = 'week' | 'months' | 'years';
+const VIEWS: { id: View; label: string }[] = [
+  { id: 'week', label: 'Last 7 days' },
+  { id: 'months', label: 'Months' },
+  { id: 'years', label: 'Years' },
+];
+
+export default function DashboardPage() {
+  return (
+    <DashboardLayout>
+      <Overview />
+    </DashboardLayout>
+  );
 }
 
-interface Expense {
-  id: string;
-  description: string;
-  amount: number;
-  category: string;
-  date: string;
-}
+function Overview() {
+  const { user } = useUser();
+  const toast = useToast();
+  const today = useMemo(() => toLocalISODate(), []);
+  const thisMonth = monthOf(today);
+  const [month, setMonth] = useState(thisMonth);
+  const [view, setView] = useState<View>('week');
+  const fmt = useCallback((n: number) => formatMoney(n, user.currency), [user.currency]);
 
-interface Achievement {
-  id: string;
-  name: string;
-  description: string;
-  icon: string;
-  earnedAt: string;
-  month: string;
-  type: string;
-}
+  const stats = useApi<StatsDTO>(`/api/stats?month=${month}&today=${today}`);
+  const recent = useApi<ExpensePage>(`/api/expenses?month=${month}&pageSize=6`);
+  const budgets = useApi<{ budgets: BudgetDTO[] }>(`/api/budgets?month=${month}`);
+  const cats = useCategories();
 
-const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#FF6B6B', '#845EC2'];
-type ChartView = 'weekly' | 'monthly' | 'yearly';
+  const { reload: reloadStats } = stats;
+  const { reload: reloadRecent } = recent;
+  const { reload: reloadBudgets } = budgets;
+  const reloadAll = useCallback(() => {
+    reloadStats();
+    reloadRecent();
+    reloadBudgets();
+  }, [reloadStats, reloadRecent, reloadBudgets]);
 
-export default function Dashboard() {
-  const router = useRouter();
-  let theme = 'light';
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-  } catch (error) {
-    console.warn('Theme context not available, using defaults');
-  }
-
-  const [userData, setUserData] = useState<UserData | null>(null);
-  const [allExpenses, setAllExpenses] = useState<Expense[]>([]);
-  const [filteredExpenses, setFilteredExpenses] = useState<Expense[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [deleting, setDeleting] = useState<string | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
-  const [chartView, setChartView] = useState<ChartView>('weekly');
-  const [achievements, setAchievements] = useState<Achievement[]>([]);
-  const [showAchievementAlert, setShowAchievementAlert] = useState(false);
-  const [newAchievement, setNewAchievement] = useState<Achievement | null>(null);
-  const [displayCurrency, setDisplayCurrency] = useState('QAR');
-
+  // Add any recurring expenses that have come due since the last visit.
   useEffect(() => {
-    const userId = localStorage.getItem('userId');
-    if (!userId) {
-      router.push('/onboarding');
-      return;
-    }
-    const savedCurrency = getDefaultCurrency();
-    setDisplayCurrency(savedCurrency);
-    fetchData(userId);
-  }, [router]);
-
-  const fetchData = async (userId: string) => {
-    try {
-      const userResponse = await fetch(`/api/user?id=${userId}`);
-      if (!userResponse.ok) throw new Error('Failed to fetch user');
-      const userData = await userResponse.json();
-      setUserData(userData);
-      if (userData.currency) setDisplayCurrency(userData.currency);
-
-      await fetchAllExpenses(userId);
-      await fetchAchievements(userId);
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      localStorage.removeItem('userId');
-      router.push('/onboarding');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchAllExpenses = async (userId: string) => {
-    try {
-      const expenseResponse = await fetch(`/api/expenses?userId=${userId}`);
-      if (!expenseResponse.ok) throw new Error('Failed to fetch expenses');
-      const expenseData = await expenseResponse.json();
-      setAllExpenses(expenseData);
-      filterExpensesByMonth(expenseData, selectedMonth);
-    } catch (error) {
-      console.error('Error fetching expenses:', error);
-    }
-  };
-
-  const fetchAchievements = async (userId: string) => {
-    try {
-      const achResponse = await fetch(`/api/achievements?userId=${userId}`);
-      if (achResponse.ok) {
-        const achData = await achResponse.json();
-        setAchievements(achData);
-      }
-    } catch (error) {
-      console.error('Error fetching achievements:', error);
-    }
-  };
-
-  const filterExpensesByMonth = (expenses: Expense[], month: string) => {
-    const [year, monthNum] = month.split('-').map(Number);
-    const filtered = expenses.filter(exp => {
-      const expDate = new Date(exp.date);
-      return expDate.getFullYear() === year && expDate.getMonth() === monthNum - 1;
-    });
-    setFilteredExpenses(filtered);
-  };
-
-  const fetchExpensesForMonth = async (userId: string, month: string) => {
-    try {
-      const expenseResponse = await fetch(`/api/expenses?userId=${userId}&month=${month}`);
-      if (!expenseResponse.ok) throw new Error('Failed to fetch expenses');
-      const expenseData = await expenseResponse.json();
-      setFilteredExpenses(expenseData);
-    } catch (error) {
-      console.error('Error fetching expenses:', error);
-    }
-  };
-
-  const handleDelete = async (expenseId: string) => {
-    if (!confirm('Are you sure you want to delete this expense?')) return;
-    setDeleting(expenseId);
-    try {
-      const response = await fetch(`/api/expenses/${expenseId}`, { method: 'DELETE' });
-      if (response.ok) {
-        const userId = localStorage.getItem('userId');
-        if (userId) {
-          await fetchAllExpenses(userId);
-          await fetchAchievements(userId);
+    apiSend<{ created: number }>('/api/recurring/apply', 'POST', { today })
+      .then(({ created }) => {
+        if (created > 0) {
+          toast.success(`Added ${created} recurring expense${created === 1 ? '' : 's'}`);
+          reloadAll();
         }
-      } else {
-        alert('Failed to delete expense');
-      }
-    } catch (error) {
-      console.error('Error deleting expense:', error);
-      alert('Network error. Please try again.');
-    } finally {
-      setDeleting(null);
+      })
+      .catch(() => {
+        // Not critical to the page; the next visit retries.
+      });
+  }, [today, toast, reloadAll]);
+
+  const spent = stats.data ? stats.data.categories.reduce((s, c) => s + c.total, 0) : 0;
+  const overall = budgets.data?.budgets.find((b) => b.category === 'ALL');
+  const base = overall ? overall.amount : user.monthlyIncome;
+  const left = user.monthlyIncome - spent;
+  const saved = Math.max(0, left);
+  const goalPct = user.savingsGoal > 0 ? Math.min(100, (saved / user.savingsGoal) * 100) : 0;
+  const flagged = (budgets.data?.budgets ?? []).filter((b) => b.status !== 'ok');
+  const isCurrent = month === thisMonth;
+
+  const chart = useMemo(() => {
+    if (!stats.data) return { data: [], reference: undefined as number | undefined, label: '' };
+    if (view === 'week') {
+      return {
+        data: stats.data.daily.map((d) => ({ label: formatShortWeekday(d.date), value: d.total })),
+        reference: overall ? overall.amount / daysInMonth(thisMonth) : undefined,
+        label: 'Daily pace',
+      };
     }
-  };
-
-  const handleMonthChange = async (direction: 'prev' | 'next') => {
-    const [year, month] = selectedMonth.split('-').map(Number);
-    const newDate = new Date(year, month - 1 + (direction === 'prev' ? -1 : 1));
-    const newMonth = `${newDate.getFullYear()}-${String(newDate.getMonth() + 1).padStart(2, '0')}`;
-    setSelectedMonth(newMonth);
-    const userId = localStorage.getItem('userId');
-    if (userId) {
-      await fetchExpensesForMonth(userId, newMonth);
+    if (view === 'months') {
+      return {
+        data: stats.data.months.slice(-12).map((m) => ({ label: formatShortMonth(m.month), value: m.spent })),
+        reference: overall?.amount,
+        label: 'Budget',
+      };
     }
-  };
-
-  const getWeeklyData = () => {
-    const last7Days = [...Array(7)].map((_, i) => {
-      const date = new Date();
-      date.setDate(date.getDate() - (6 - i));
-      return date.toISOString().split('T')[0];
-    });
-    return last7Days.map(date => ({
-      day: new Date(date).toLocaleDateString('en', { weekday: 'short' }),
-      amount: filteredExpenses
-        .filter(e => e.date.split('T')[0] === date)
-        .reduce((sum, e) => sum + e.amount, 0),
-    }));
-  };
-
-  const getMonthlyData = () => {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const currentYear = new Date().getFullYear();
-    return months.map((month, index) => ({
-      month,
-      amount: allExpenses
-        .filter(e => {
-          const date = new Date(e.date);
-          return date.getFullYear() === currentYear && date.getMonth() === index;
-        })
-        .reduce((sum, e) => sum + e.amount, 0),
-    }));
-  };
-
-  const getYearlyData = () => {
-    const currentYear = new Date().getFullYear();
-    const years = [];
-    for (let i = 4; i >= 0; i--) {
-      years.push(currentYear - i);
-    }
-    return years.map(year => ({
-      year: year.toString(),
-      amount: allExpenses
-        .filter(e => new Date(e.date).getFullYear() === year)
-        .reduce((sum, e) => sum + e.amount, 0),
-    }));
-  };
-
-  const getCategoryData = () => {
-    const categoryTotals = filteredExpenses.reduce((acc: any, expense) => {
-      acc[expense.category] = (acc[expense.category] || 0) + expense.amount;
-      return acc;
-    }, {});
-    return Object.entries(categoryTotals).map(([name, value]) => ({
-      name,
-      value,
-    }));
-  };
-
-  const formatCurrency = (amount: number) => formatAmount(amount, displayCurrency);
-
-  const currentMonthSpending = filteredExpenses.reduce((sum, exp) => sum + exp.amount, 0);
-  const currentMonthSavings = (userData?.monthlyIncome || 0) - currentMonthSpending;
-  const savingsProgress = userData?.savingsGoal ? (currentMonthSavings / userData.savingsGoal) * 100 : 0;
-  const recentExpenses = filteredExpenses.slice(0, 5);
-  const achievementsCount = achievements.length;
-
-  if (loading) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-gray-500 dark:text-gray-400">Loading your dashboard...</div>
-        </div>
-      </DashboardLayout>
-    );
-  }
-
-  if (!userData) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96">
-          <div className="text-gray-500 dark:text-gray-400">User not found. Please sign up again.</div>
-        </div>
-      </DashboardLayout>
-    );
-  }
+    const byYear = new Map<string, number>();
+    for (const m of stats.data.months) byYear.set(m.month.slice(0, 4), (byYear.get(m.month.slice(0, 4)) ?? 0) + m.spent);
+    return { data: [...byYear].map(([label, value]) => ({ label, value })), reference: undefined, label: '' };
+  }, [stats.data, view, overall, thisMonth]);
 
   return (
-    <DashboardLayout achievementsCount={achievementsCount}>
-      {showAchievementAlert && newAchievement && (
-        <div className="fixed top-4 right-4 z-50 bg-green-100 dark:bg-green-900/80 border border-green-400 dark:border-green-700 text-green-700 dark:text-green-300 px-6 py-4 rounded-lg shadow-lg max-w-md animate-bounce">
-          <div className="flex items-center gap-3">
-            <span className="text-3xl">{newAchievement.icon}</span>
-            <div>
-              <h4 className="font-bold">🎉 New Achievement!</h4>
-              <p className="text-sm">{newAchievement.name}</p>
-              <p className="text-xs text-green-600 dark:text-green-400">{newAchievement.description}</p>
-            </div>
+    <div className="space-y-12">
+      <header>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="eyebrow">Overview</p>
+          <div className="flex items-center gap-2">
+            <button className="btn btn-ghost btn-sm" aria-label="Previous month" onClick={() => setMonth(addMonths(month, -1))}>
+              ←
+            </button>
+            <span className="min-w-36 text-center text-sm font-medium" aria-live="polite">
+              {formatMonthLabel(month)}
+            </span>
+            <button className="btn btn-ghost btn-sm" aria-label="Next month" disabled={isCurrent} onClick={() => setMonth(addMonths(month, 1))}>
+              →
+            </button>
           </div>
+        </div>
+
+        <h1 className="page-title mt-4 text-balance">
+          {stats.data ? (
+            isCurrent ? (
+              <>
+                You&apos;ve spent <span className="num">{fmt(spent)}</span> of <span className="num">{fmt(base)}</span>. {daysLeftInMonth(today)} {daysLeftInMonth(today) === 1 ? 'day' : 'days'} left.
+              </>
+            ) : (
+              <>
+                In {formatMonthLabel(month)} you spent <span className="num">{fmt(spent)}</span> of <span className="num">{fmt(base)}</span>.
+              </>
+            )
+          ) : (
+            <span className="text-muted">Loading your month…</span>
+          )}
+        </h1>
+        <p className="mt-2 text-sm text-muted">{overall ? 'Measured against your monthly budget.' : 'Measured against your monthly income. Set a budget to track against a limit instead.'}</p>
+      </header>
+
+      {stats.error && (
+        <div className="panel p-5">
+          <p className="font-medium">Couldn&apos;t load this month.</p>
+          <p className="mt-1 text-sm text-muted">{stats.error}</p>
+          <button className="btn btn-primary btn-sm mt-3" onClick={reloadAll}>
+            Try again
+          </button>
         </div>
       )}
 
-      <div className="mb-8">
-        <h1 className="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Dashboard</h1>
-        <p className="text-gray-500 dark:text-gray-400 mt-1">
-          Welcome back, {userData.email.split('@')[0]}! Here's your financial overview.
-        </p>
-      </div>
-
-      <BudgetAlert
-        userId={userData.id}
-        month={selectedMonth}
-        monthlyIncome={userData.monthlyIncome}
-        currentSpending={currentMonthSpending}
-      />
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6 mb-8">
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Income</p>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatCurrency(userData.monthlyIncome)}</p>
-            </div>
-            <div className="w-12 h-12 bg-blue-50 dark:bg-blue-900/30 rounded-xl flex items-center justify-center">
-              <TrendingUp className="text-blue-600 dark:text-blue-400" size={24} />
-            </div>
+      {isCurrent && cats.ready && (
+        <section aria-labelledby="quick-add">
+          <h2 id="quick-add" className="section-title mb-3">
+            Add an expense
+          </h2>
+          <div className="panel p-4">
+            <ExpenseForm inline categories={cats.names} currency={user.currency} submitLabel="Add" onSaved={reloadAll} />
           </div>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Spent</p>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{formatCurrency(currentMonthSpending)}</p>
-            </div>
-            <div className="w-12 h-12 bg-red-50 dark:bg-red-900/30 rounded-xl flex items-center justify-center">
-              <Wallet className="text-red-600 dark:text-red-400" size={24} />
-            </div>
-          </div>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Saved</p>
-              <p className={`text-2xl font-bold ${currentMonthSavings >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                {currentMonthSavings >= 0 ? '' : '-'}{formatCurrency(Math.abs(currentMonthSavings))}
-              </p>
-            </div>
-            <div className="w-12 h-12 bg-green-50 dark:bg-green-900/30 rounded-xl flex items-center justify-center">
-              <PiggyBank className="text-green-600 dark:text-green-400" size={24} />
-            </div>
-          </div>
-        </div>
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Progress</p>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{Math.min(Math.round(savingsProgress), 100)}%</p>
-            </div>
-            <div className="w-12 h-12 bg-purple-50 dark:bg-purple-900/30 rounded-xl flex items-center justify-center">
-              <Calendar className="text-purple-600 dark:text-purple-400" size={24} />
-            </div>
-          </div>
-          <div className="mt-3 w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-            <div className={`h-2 rounded-full transition-all duration-500 ${savingsProgress >= 100 ? 'bg-green-500' : 'bg-blue-500'}`} style={{ width: `${Math.min(Math.round(savingsProgress), 100)}%` }} />
-          </div>
-        </div>
-      </div>
+        </section>
+      )}
 
-      <div className="mb-8">
-        <Link href={`/expenses/add?month=${selectedMonth}`} className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl hover:shadow-lg hover:shadow-blue-500/25 transition-all duration-200 font-medium">
-          <Plus size={20} /> Add Expense
-        </Link>
-      </div>
-
-      {/* Charts Section with Tabs */}
-      <div className="mb-8">
-        <div className="flex gap-2 mb-4">
-          <button onClick={() => setChartView('weekly')} className={`px-4 py-2 rounded-xl text-sm font-medium transition ${chartView === 'weekly' ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'}`}>Weekly</button>
-          <button onClick={() => setChartView('monthly')} className={`px-4 py-2 rounded-xl text-sm font-medium transition ${chartView === 'monthly' ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'}`}>Monthly</button>
-          <button onClick={() => setChartView('yearly')} className={`px-4 py-2 rounded-xl text-sm font-medium transition ${chartView === 'yearly' ? 'bg-gradient-to-r from-blue-500 to-purple-600 text-white' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'}`}>Yearly</button>
-        </div>
-
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
-          {chartView === 'weekly' && (
+      <section aria-label="Month in numbers" className={`grid grid-cols-2 gap-y-6 sm:grid-cols-4 ${stats.loading ? 'opacity-60' : ''}`}>
+        <Figure label="Income" value={fmt(user.monthlyIncome)} />
+        <Figure label="Spent" value={fmt(spent)} tone={spent > user.monthlyIncome ? 'spend' : undefined} />
+        <Figure label="Left" value={fmt(left)} tone={left < 0 ? 'spend' : 'gain'} />
+        <div className="border-rule sm:border-l sm:pl-6">
+          <p className="eyebrow">Savings goal</p>
+          {user.savingsGoal > 0 ? (
             <>
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Weekly Spending</h3>
-              <ResponsiveContainer width="100%" height={300}>
-                <BarChart data={getWeeklyData()}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                  <XAxis dataKey="day" stroke="#9ca3af" />
-                  <YAxis tickFormatter={(value) => formatCurrency(value)} stroke="#9ca3af" />
-                  <Tooltip formatter={(value) => formatCurrency(value as number)} contentStyle={{ backgroundColor: '#fff', borderColor: '#e5e7eb', borderRadius: '8px' }} />
-                  <Bar dataKey="amount" fill="#8884d8" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </>
-          )}
-          {chartView === 'monthly' && (
-            <>
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Monthly Spending ({new Date().getFullYear()})</h3>
-              <ResponsiveContainer width="100%" height={300}>
-                <BarChart data={getMonthlyData()}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                  <XAxis dataKey="month" stroke="#9ca3af" />
-                  <YAxis tickFormatter={(value) => formatCurrency(value)} stroke="#9ca3af" />
-                  <Tooltip formatter={(value) => formatCurrency(value as number)} contentStyle={{ backgroundColor: '#fff', borderColor: '#e5e7eb', borderRadius: '8px' }} />
-                  <Bar dataKey="amount" fill="#82ca9d" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </>
-          )}
-          {chartView === 'yearly' && (
-            <>
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Yearly Spending Trend</h3>
-              <ResponsiveContainer width="100%" height={300}>
-                <BarChart data={getYearlyData()}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                  <XAxis dataKey="year" stroke="#9ca3af" />
-                  <YAxis tickFormatter={(value) => formatCurrency(value)} stroke="#9ca3af" />
-                  <Tooltip formatter={(value) => formatCurrency(value as number)} contentStyle={{ backgroundColor: '#fff', borderColor: '#e5e7eb', borderRadius: '8px' }} />
-                  <Bar dataKey="amount" fill="#ffc658" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between mb-6">
-        <button onClick={() => handleMonthChange('prev')} className="px-4 py-2 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition">← Previous</button>
-        <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{new Date(selectedMonth + '-01').toLocaleString('default', { month: 'long', year: 'numeric' })}</h3>
-        <button onClick={() => handleMonthChange('next')} className="px-4 py-2 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition">Next →</button>
-      </div>
-
-      <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-100 dark:border-gray-700 flex justify-between items-center">
-          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Recent Expenses</h3>
-          <span className="text-sm text-gray-500 dark:text-gray-400">{filteredExpenses.length} total</span>
-        </div>
-        {filteredExpenses.length === 0 ? (
-          <div className="p-6 text-center text-gray-500 dark:text-gray-400">
-            No expenses for this month.
-            <Link href={`/expenses/add?month=${selectedMonth}`} className="text-blue-600 dark:text-blue-400 hover:underline ml-1">Add your first expense</Link>
-          </div>
-        ) : (
-          <div className="divide-y divide-gray-100 dark:divide-gray-700">
-            {recentExpenses.map((expense) => (
-              <div key={expense.id} className="px-6 py-4 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
-                <div className="flex items-center gap-4">
-                  <div className={`p-2 rounded-xl ${expense.amount > 100 ? 'bg-red-50 dark:bg-red-900/30' : 'bg-blue-50 dark:bg-blue-900/30'}`}>
-                    {expense.amount > 100 ? <ArrowDownRight className="text-red-600 dark:text-red-400" size={20} /> : <ArrowUpRight className="text-blue-600 dark:text-blue-400" size={20} />}
-                  </div>
-                  <div>
-                    <p className="font-medium text-gray-900 dark:text-white">{expense.description}</p>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">{expense.category} • {new Date(expense.date).toLocaleDateString()}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-4">
-                  <span className="font-semibold text-gray-900 dark:text-white">{formatCurrency(expense.amount)}</span>
-                  <div className="flex gap-2">
-                    <Link href={`/expenses/edit/${expense.id}`} className="text-sm text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300">Edit</Link>
-                    <button onClick={() => handleDelete(expense.id)} disabled={deleting === expense.id} className="text-sm text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 disabled:opacity-50">{deleting === expense.id ? '...' : 'Delete'}</button>
-                  </div>
-                </div>
+              <p className="figure mt-1 text-2xl">{Math.round(goalPct)}%</p>
+              <div className="mt-2 h-1.5 rounded-full bg-rule" role="progressbar" aria-valuenow={Math.round(goalPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Savings goal progress">
+                <div className="h-full rounded-full" style={{ width: `${goalPct}%`, background: 'var(--gain)' }} />
               </div>
+              <p className="mt-1 text-xs text-muted">
+                {fmt(saved)} of {fmt(user.savingsGoal)}
+              </p>
+            </>
+          ) : (
+            <p className="mt-2 text-sm text-muted">
+              None set. <Link href="/profile" className="link">Add one</Link>
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="budget-heading">
+        <h2 id="budget-heading" className="section-title mb-3">
+          Budgets
+        </h2>
+        {flagged.length > 0 ? (
+          <ul className="panel divide-y divide-rule">
+            {flagged.map((b) => (
+              <li key={b.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                <span className={b.status === 'over' ? 'font-medium text-spend' : 'font-medium'}>
+                  {b.category === 'ALL' ? 'Monthly budget' : b.category}: {b.status === 'over' ? 'over by ' + fmt(b.spent - b.amount) : `${Math.round(b.percent)}% used`}
+                </span>
+                <span className="num text-muted">
+                  {fmt(b.spent)} of {fmt(b.amount)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : budgets.data && budgets.data.budgets.length > 0 ? (
+          <p className="text-sm text-muted">Every budget is on track.</p>
+        ) : (
+          <p className="text-sm text-muted">
+            No budgets yet. <Link href="/budgets" className="link">Set one</Link> to get a warning before you overspend.
+          </p>
+        )}
+      </section>
+
+      <section aria-labelledby="trend-heading">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="trend-heading" className="section-title">
+            Spending
+          </h2>
+          <div role="tablist" aria-label="Chart range" className="flex gap-1">
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                role="tab"
+                aria-selected={view === v.id}
+                onClick={() => setView(v.id)}
+                className={`rounded-control px-3 py-1 text-sm ${view === v.id ? 'bg-ink text-paper' : 'text-muted hover:text-ink'}`}
+              >
+                {v.label}
+              </button>
             ))}
           </div>
+        </div>
+        <SpendChart data={chart.data} currency={user.currency} reference={chart.reference} referenceLabel={chart.label} />
+      </section>
+
+      <section aria-labelledby="cat-heading">
+        <h2 id="cat-heading" className="section-title mb-3">
+          Where it went
+        </h2>
+        {stats.data && stats.data.categories.length > 0 ? (
+          <ul>
+            {stats.data.categories.map((c) => {
+              const pct = spent > 0 ? (c.total / spent) * 100 : 0;
+              return (
+                <li key={c.category} className="row-rule py-3">
+                  <div className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className="flex items-center gap-2">
+                      <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: categoryColor(c.category) }} />
+                      {c.category}
+                    </span>
+                    <span className="num">
+                      {fmt(c.total)} <span className="text-muted">· {Math.round(pct)}%</span>
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 rounded-full bg-rule" aria-hidden="true">
+                    <div className="h-full rounded-full" style={{ width: `${pct}%`, background: categoryColor(c.category) }} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">{stats.data ? `Nothing logged for ${formatMonthLabel(month)} yet. Add your first expense, even a coffee.` : ''}</p>
         )}
-      </div>
-    </DashboardLayout>
+      </section>
+
+      <section aria-labelledby="recent-heading">
+        <div className="mb-3 flex items-baseline justify-between">
+          <h2 id="recent-heading" className="section-title">
+            Recent
+          </h2>
+          <Link href="/expenses" className="link text-sm">
+            All expenses
+          </Link>
+        </div>
+        {recent.data && recent.data.items.length > 0 ? (
+          <ul>
+            {recent.data.items.map((e) => (
+              <li key={e.id} className="row-rule flex items-baseline justify-between gap-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{e.description}</p>
+                  <p className="text-xs text-muted">
+                    {formatDisplayDate(e.date)} · {e.category}
+                  </p>
+                </div>
+                <span className="num shrink-0">{fmt(e.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">{recent.data ? 'No expenses this month.' : ''}</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Figure({ label, value, tone }: { label: string; value: string; tone?: 'gain' | 'spend' }) {
+  return (
+    <div className="border-rule pr-4 sm:border-l sm:pl-6 sm:first:border-l-0 sm:first:pl-0">
+      <p className="eyebrow">{label}</p>
+      <p className={`figure mt-1 text-2xl ${tone === 'spend' ? 'text-spend' : tone === 'gain' ? 'text-gain' : ''}`}>{value}</p>
+    </div>
   );
 }

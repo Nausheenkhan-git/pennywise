@@ -1,75 +1,34 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
-type Theme = 'light' | 'dark';
+export type Theme = 'light' | 'dark';
 
-interface ThemeContextType {
-  theme: Theme;
-  toggleTheme: () => void;
+const STORAGE_KEY = 'pw-theme';
+const listeners = new Set<() => void>();
+
+// The inline script in layout.tsx sets the initial class; the <html> class is the source of truth.
+const getSnapshot = (): Theme => (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+const getServerSnapshot = (): Theme => 'light';
+
+function subscribe(callback: () => void) {
+  listeners.add(callback);
+  return () => {
+    listeners.delete(callback);
+  };
 }
 
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
-
-export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>('light');
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    // Check localStorage for saved theme
-    const savedTheme = localStorage.getItem('theme') as Theme | null;
-    // Check system preference
-    const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    
-    let initialTheme: Theme = 'light';
-    if (savedTheme) {
-      initialTheme = savedTheme;
-    } else if (systemPrefersDark) {
-      initialTheme = 'dark';
-    }
-    
-    console.log('🌓 Initial theme from localStorage/system:', initialTheme);
-    setTheme(initialTheme);
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    if (mounted) {
-      const htmlElement = document.documentElement;
-      
-      // Remove both classes first to ensure clean state
-      htmlElement.classList.remove('light', 'dark');
-      
-      // Add the current theme class
-      htmlElement.classList.add(theme);
-      
-      // Save to localStorage
-      localStorage.setItem('theme', theme);
-      
-      console.log('🌓 Theme updated to:', theme);
-    }
-  }, [theme, mounted]);
-
-  const toggleTheme = () => {
-    setTheme(prev => prev === 'light' ? 'dark' : 'light');
-  };
-
-  // Don't render children until mounted to avoid hydration mismatch
-  if (!mounted) {
-    return <>{children}</>;
+export function setTheme(theme: Theme) {
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+  try {
+    localStorage.setItem(STORAGE_KEY, theme);
+  } catch {
+    // Storage can be unavailable (private mode); the theme still applies for this visit.
   }
-
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  listeners.forEach((l) => l());
 }
 
 export function useTheme() {
-  const context = useContext(ThemeContext);
-  if (context === undefined) {
-    throw new Error('useTheme must be used within a ThemeProvider');
-  }
-  return context;
+  const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return { theme, setTheme, toggle: () => setTheme(theme === 'dark' ? 'light' : 'dark') };
 }
